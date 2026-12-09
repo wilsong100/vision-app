@@ -17,12 +17,30 @@ export default function Page() {
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState('');
   const [camError, setCamError] = useState(false);
+  const [hasCtx, setHasCtx] = useState(false);
+  const [call, setCall] = useState(null);
+  const ctx = useRef(null); // { image, turns } for follow-up questions
+  const ctxTimer = useRef(null);
   const video = useRef(null);
   const stop = useRef(null);
   const audio = useRef(null);
   const busy = useRef(false);
 
   useEffect(() => setPass(store.get()), []);
+
+  useEffect(() => {
+    if (!pass) return;
+    fetch('/api/ask', { method: 'POST', headers: { 'x-passcode': pass }, body: JSON.stringify({ check: true }) })
+      .then((r) => r.json()).then((d) => setCall(d.call || null)).catch(() => {});
+  }, [pass]);
+
+  function remember(image, turns) {
+    ctx.current = { image, turns: turns.slice(-6) };
+    setHasCtx(true);
+    clearTimeout(ctxTimer.current);
+    // forget the photo after 3 minutes so the next tap starts fresh
+    ctxTimer.current = setTimeout(() => { ctx.current = null; setHasCtx(false); }, 180000);
+  }
 
   async function startCamera() {
     try {
@@ -85,29 +103,32 @@ export default function Page() {
     return c.toDataURL('image/jpeg', 0.85).split(',')[1];
   }
 
-  async function send(image, question, note) {
+  async function send(image, question, turns, note) {
     setPhase('thinking');
     try {
       const r = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-passcode': pass },
-        body: JSON.stringify({ image, question }),
+        body: JSON.stringify({ image, question, turns }),
         signal: AbortSignal.timeout(30000),
       });
       if (r.status === 401) { store.set(''); setPass(''); busy.current = false; setPhase('ready'); return; }
       const data = await r.json();
       if (!r.ok) throw new Error(data.error);
       const text = note ? `${note} ${data.answer}` : data.answer;
+      remember(image, [...turns, { q: question, a: data.answer }]);
       setAnswer(text); setPhase('ready'); busy.current = false; say(text);
     } catch { fail('Sorry, that did not work. Please try again.'); }
   }
 
-  function ask() {
+  function ask(mode) {
     if (phase === 'listening') return stop.current?.();
     if (busy.current) return;
     // speaking inside the tap lets iPadOS speak the answer later
     say(' ');
-    const image = capture();
+    const more = mode === 'more' && !!ctx.current;
+    const image = more ? ctx.current.image : capture();
+    const turns = more ? ctx.current.turns : [];
     if (!image) { startCamera(); return fail('The camera is not ready. Please try again.'); }
     busy.current = true;
     setAnswer(''); setError(''); setHeard('');
@@ -115,7 +136,7 @@ export default function Page() {
 
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const noMic = 'I could not use the microphone, so here is a description.';
-    if (!Recognition) return send(image, '', noMic);
+    if (!Recognition) return more ? fail(noMic) : send(image, '', turns, noMic);
 
     const rec = new Recognition();
     rec.lang = 'en-GB'; rec.continuous = true; rec.interimResults = true;
@@ -128,7 +149,8 @@ export default function Page() {
       beep(440);
       const q = text.replace(END, '').trim();
       setHeard(q);
-      send(image, q, broken && !q ? noMic : '');
+      if (more && !q) return fail('I did not hear a question. Tap ask more and try again.');
+      send(image, q, turns, broken && !q ? noMic : '');
     };
     const wait = (ms) => { clearTimeout(timer); timer = setTimeout(finish, ms); };
     const cap = setTimeout(finish, MAX_LISTEN_MS);
@@ -148,16 +170,23 @@ export default function Page() {
   if (pass === null) return null;
   if (!pass) return <Setup onDone={(p) => { store.set(p); setPass(p); }} />;
 
-  const label = phase === 'listening' ? 'Listening… tap when done' : phase === 'thinking' ? 'Looking…' : 'Tap and ask';
+  const label = phase === 'listening' ? 'Listening… tap when done' : phase === 'thinking' ? 'Looking…' : hasCtx ? 'Tap to ask more' : 'Tap and ask';
+  const ready = phase === 'ready';
   return (
     <main>
       <video ref={video} playsInline muted autoPlay />
-      <button className={`ask ${phase}`} onClick={ask}>
+      <button className={`ask ${phase}`} onClick={() => ask(hasCtx ? 'more' : 'new')}>
         <span className="label">{label}</span>
         <span className="text" aria-live="polite">{phase === 'ready' ? error || answer : heard}</span>
         {camError && <span className="text">Camera blocked. Allow camera access, then tap again.</span>}
       </button>
-      {answer && phase === 'ready' && <button className="repeat" onClick={() => say(answer)}>Say it again</button>}
+      {ready && (hasCtx || answer || call) && (
+        <div className="row">
+          {hasCtx && <button className="second" onClick={() => ask('new')}>New photo</button>}
+          {answer && <button className="second" onClick={() => say(answer)}>Say it again</button>}
+          {call && <a className="second call" href={call.url}>Call {call.name}</a>}
+        </div>
+      )}
     </main>
   );
 }
