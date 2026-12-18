@@ -16,6 +16,19 @@ camera sees, and hear the answer.
    event details first. The rules live in the `SYSTEM` prompt in `app/api/ask/route.js`.
 7. **Call button:** appears only if `CALL_URL` is set.
 
+## Word game
+Say "let's play wordle" (or "play the word game") after tapping the button.
+- Guess five-letter words by saying them or spelling them ("C R A N E"). Each guess is read
+  back with its letters, then the result: right place, wrong place, not in the word.
+- Say "what do I know", "hint", "undo" (takes back a misheard guess), "repeat", "give up",
+  "how many have I won", "new game" or "stop".
+- Scoring and word checking run on the device and cost nothing. Only "hint" calls Claude
+  (text only, a tiny fraction of a penny). If that fails, it names a letter instead.
+- Wins, games played and streak are kept on the device (`localStorage`), so they are per
+  device and are lost if the browser data is cleared.
+- Words come from SCOWL lists (`lib/words.js`, via the MIT-licensed `wordlist-english`
+  package). Answers are common words; plurals and most past tenses are left out.
+
 ## Deploy on Vercel
 1. Create an API key in the Claude Console and set a monthly spend limit.
 2. In Vercel, add a new project and import this repository.

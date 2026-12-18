@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import { START, MAX_GUESSES, score, parseGuess, commandOf, spell, describe, summary, letterHint } from '../lib/game';
 
 const END = /[\s,.]*\banswer,? please\b[\s.!?]*$/i;
 const NO_QUESTION_MS = 8000;
@@ -8,6 +9,10 @@ const MAX_LISTEN_MS = 30000;
 const store = {
   get: () => { try { return localStorage.getItem('passcode') || ''; } catch { return ''; } },
   set: (v) => { try { localStorage.setItem('passcode', v); } catch {} },
+};
+const local = {
+  get: (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
 export default function Page() {
@@ -25,6 +30,12 @@ export default function Page() {
   const stop = useRef(null);
   const audio = useRef(null);
   const busy = useRef(false);
+  const [game, setGame] = useState(null); // { answer, guesses: [{ word, marks }], hints, over }
+  const gameRef = useRef(null);
+  const words = useRef(null);
+  const lastSaid = useRef('');
+
+  function setG(g) { gameRef.current = g; setGame(g); }
 
   useEffect(() => setPass(store.get()), []);
 
@@ -121,23 +132,15 @@ export default function Page() {
     } catch { fail('Sorry, that did not work. Please try again.'); }
   }
 
-  function ask(mode) {
-    if (phase === 'listening') return stop.current?.();
-    if (busy.current) return;
-    // speaking inside the tap lets iPadOS speak the answer later
-    say(' ');
-    const more = mode === 'more' && !!ctx.current;
-    const image = more ? ctx.current.image : capture();
-    const turns = more ? ctx.current.turns : [];
-    if (!image) { startCamera(); return fail('The camera is not ready. Please try again.'); }
-    busy.current = true;
-    setAnswer(''); setError(''); setHeard('');
-    beep(880);
+  function reply(text) {
+    lastSaid.current = text;
+    setAnswer(text); setPhase('ready'); busy.current = false; say(text);
+  }
 
+  // Listen for one spoken phrase, then call onDone(text, micBroken)
+  function listen(onDone) {
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const noMic = 'I could not use the microphone, so here is a description.';
-    if (!Recognition) return more ? fail(noMic) : send(image, '', turns, noMic);
-
+    if (!Recognition) return onDone('', true);
     const rec = new Recognition();
     rec.lang = 'en-GB'; rec.continuous = true; rec.interimResults = true;
     let text = '', done = false, broken = false, timer;
@@ -149,8 +152,7 @@ export default function Page() {
       beep(440);
       const q = text.replace(END, '').trim();
       setHeard(q);
-      if (more && !q) return fail('I did not hear a question. Tap ask more and try again.');
-      send(image, q, turns, broken && !q ? noMic : '');
+      onDone(q, broken);
     };
     const wait = (ms) => { clearTimeout(timer); timer = setTimeout(finish, ms); };
     const cap = setTimeout(finish, MAX_LISTEN_MS);
@@ -167,20 +169,161 @@ export default function Page() {
     try { rec.start(); } catch { broken = true; finish(); }
   }
 
+  function ask(mode) {
+    if (phase === 'listening') return stop.current?.();
+    if (busy.current) return;
+    // speaking inside the tap lets iPadOS speak the answer later
+    say(' ');
+    const inGame = !!gameRef.current;
+    const more = !inGame && mode === 'more' && !!ctx.current;
+    const image = inGame ? null : more ? ctx.current.image : capture();
+    const turns = more ? ctx.current.turns : [];
+    if (!inGame && !image) { startCamera(); return fail('The camera is not ready. Please try again.'); }
+    busy.current = true;
+    setAnswer(''); setError(''); setHeard('');
+    beep(880);
+    if (inGame) return listen(gameTurn);
+    const noMic = 'I could not use the microphone, so here is a description.';
+    listen((q, broken) => {
+      if (START.test(q)) return startGame();
+      if (more && !q) return fail(broken ? 'I could not use the microphone.' : 'I did not hear a question. Tap ask more and try again.');
+      send(image, q, turns, broken && !q ? noMic : '');
+    });
+  }
+
+  // ---- Word game: all on the device, except optional AI hints ----
+
+  function tally() { return local.get('wordTally', { played: 0, won: 0, streak: 0, best: 0 }); }
+
+  function record(won) {
+    const t = tally();
+    t.played++;
+    if (won) { t.won++; t.streak++; t.best = Math.max(t.best, t.streak); } else t.streak = 0;
+    local.set('wordTally', t);
+  }
+
+  function tallyText() {
+    const t = tally();
+    if (!t.played) return 'You have not finished a game yet.';
+    return `You have won ${t.won} of ${t.played} games. Your winning streak is ${t.streak}.`;
+  }
+
+  async function startGame() {
+    setPhase('thinking');
+    try {
+      if (!words.current) {
+        const { ANSWERS, EXTRA } = await import('../lib/words');
+        words.current = { answers: ANSWERS, valid: new Set([...ANSWERS, ...EXTRA]) };
+      }
+      const all = words.current.answers;
+      const recent = local.get('recentWords', []);
+      const pool = all.filter((w) => !recent.includes(w));
+      const list = pool.length ? pool : all;
+      const answer = list[Math.floor(Math.random() * list.length)];
+      local.set('recentWords', [...recent, answer].slice(-300));
+      ctx.current = null; setHasCtx(false);
+      setG({ answer, guesses: [], hints: [], over: false });
+      reply("Let's play the word game. I'm thinking of a five-letter word, and you have six guesses. Tap the button and say a word, or spell it. You can also say hint, what do I know, undo, or stop.");
+    } catch { fail('Sorry, I could not start the game.'); }
+  }
+
+  function stopGame() {
+    const g = gameRef.current;
+    setG(null);
+    reply(g && !g.over
+      ? `OK, game stopped. The word was ${g.answer}, ${spell(g.answer)}. Tap and ask to use the camera again.`
+      : 'OK, game closed. Tap and ask to use the camera again.');
+  }
+
+  async function giveHint() {
+    const g = gameRef.current;
+    if (!g || g.over) return;
+    busy.current = true;
+    setPhase('thinking');
+    let hint;
+    try {
+      const r = await fetch('/api/hint', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-passcode': pass },
+        body: JSON.stringify({ word: g.answer, previous: g.hints }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const d = await r.json();
+      if (r.ok) hint = d.hint;
+    } catch {}
+    if (!hint) return reply(letterHint(g.answer, g.guesses));
+    setG({ ...gameRef.current, hints: [...g.hints, hint] });
+    reply(`Here is a hint. ${hint}`);
+  }
+
+  function gameTurn(q, broken) {
+    const g = gameRef.current;
+    if (!q) return reply(broken ? 'I could not use the microphone.' : 'I did not hear anything. Tap the button and try again.');
+    const cmd = commandOf(q);
+    if (cmd === 'stop') return stopGame();
+    if (cmd === 'new') return startGame();
+    if (cmd === 'score') return reply(tallyText());
+    if (cmd === 'repeat') return reply(lastSaid.current || 'Say a five-letter word.');
+    if (g.over) return reply('This game is over. Say new game to play again, or stop.');
+    if (cmd === 'summary') return reply(summary(g.guesses));
+    if (cmd === 'hint') return giveHint();
+    if (cmd === 'giveup') {
+      setG({ ...g, over: true }); record(false);
+      return reply(`The word was ${g.answer}, ${spell(g.answer)}. ${tallyText()} Say new game to play again, or stop.`);
+    }
+    if (cmd === 'undo') {
+      const last = g.guesses[g.guesses.length - 1];
+      if (!last) return reply('There is nothing to take back.');
+      setG({ ...g, guesses: g.guesses.slice(0, -1) });
+      return reply(`OK, I have taken back ${last.word}. Tap and say your guess again.`);
+    }
+
+    const word = parseGuess(q);
+    if (word.length !== 5) return reply(`I heard ${q}. That is not a five-letter word. Try again, or spell it out.`);
+    if (!words.current.valid.has(word)) return reply(`I heard ${word}, ${spell(word)}. I do not know that word. Try another.`);
+    if (g.guesses.some((x) => x.word === word)) return reply(`You have already tried ${word}. Try another word.`);
+
+    const marks = score(word, g.answer);
+    const guesses = [...g.guesses, { word, marks }];
+    const n = guesses.length;
+    const head = `${word}, ${spell(word)}.`;
+    if (word === g.answer) {
+      setG({ ...g, guesses, over: true }); record(true);
+      return reply(`${head} Yes, well done! You got it in ${n} guess${n === 1 ? '' : 'es'}. ${tallyText()} Say new game to play again, or stop.`);
+    }
+    if (n >= MAX_GUESSES) {
+      setG({ ...g, guesses, over: true }); record(false);
+      return reply(`${head} ${describe(word, marks)} That was your last guess. The word was ${g.answer}, ${spell(g.answer)}. Say new game to play again, or stop.`);
+    }
+    setG({ ...g, guesses });
+    reply(`${head} ${describe(word, marks)} ${n === MAX_GUESSES - 1 ? 'You have one guess left.' : `Guess ${n + 1} of six next.`}`);
+  }
+
   if (pass === null) return null;
   if (!pass) return <Setup onDone={(p) => { store.set(p); setPass(p); }} />;
 
-  const label = phase === 'listening' ? 'Listening… tap when done' : phase === 'thinking' ? 'Looking…' : hasCtx ? 'Tap to ask more' : 'Tap and ask';
+  const label = phase === 'listening' ? 'Listening… tap when done'
+    : phase === 'thinking' ? (game ? 'Thinking…' : 'Looking…')
+    : game ? (game.over ? 'Tap: say new game or stop' : 'Tap to guess')
+    : hasCtx ? 'Tap to ask more' : 'Tap and ask';
   const ready = phase === 'ready';
   return (
     <main>
-      <video ref={video} playsInline muted autoPlay />
+      <video ref={video} playsInline muted autoPlay className={game ? 'hidden' : ''} />
+      {game && <Board guesses={game.guesses} />}
       <button className={`ask ${phase}`} onClick={() => ask(hasCtx ? 'more' : 'new')}>
         <span className="label">{label}</span>
         <span className="text" aria-live="polite">{phase === 'ready' ? error || answer : heard}</span>
         {camError && <span className="text">Camera blocked. Allow camera access, then tap again.</span>}
       </button>
-      {ready && (hasCtx || answer || call) && (
+      {ready && game && (
+        <div className="row">
+          {answer && <button className="second" onClick={() => say(answer)}>Say it again</button>}
+          {!game.over && <button className="second" onClick={giveHint}>Hint</button>}
+          <button className="second" onClick={stopGame}>End game</button>
+        </div>
+      )}
+      {ready && !game && (hasCtx || answer || call) && (
         <div className="row">
           {hasCtx && <button className="second" onClick={() => ask('new')}>New photo</button>}
           {answer && <button className="second" onClick={() => say(answer)}>Say it again</button>}
@@ -188,6 +331,21 @@ export default function Page() {
         </div>
       )}
     </main>
+  );
+}
+
+function Board({ guesses }) {
+  const rows = Array.from({ length: MAX_GUESSES }, (_, r) => guesses[r]);
+  return (
+    <div className="board">
+      {rows.map((g, r) => (
+        <div className="brow" key={r}>
+          {Array.from({ length: 5 }, (_, i) => (
+            <span key={i} className={`tile ${g ? g.marks[i] : ''}`}>{g ? g.word[i].toUpperCase() : ''}</span>
+          ))}
+        </div>
+      ))}
+    </div>
   );
 }
 

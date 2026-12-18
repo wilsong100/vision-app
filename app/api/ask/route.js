@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { checkAuth } from '../../../lib/auth';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -21,7 +21,6 @@ Understand requests like these:
 
 When she asks for more about something, use what the photo shows and, if it helps, search the web. Say clearly which details came from the photo and which from the web. Keep it short and spoken.`;
 
-const digest = (s) => createHash('sha256').update(s).digest();
 const fail = (error, status) => Response.json({ error }, { status });
 const SAFE_LINK = /^(https:|tel:|facetime:|facetime-audio:|whatsapp:)/i;
 
@@ -60,10 +59,8 @@ async function run(client, model, messages, search) {
 }
 
 export async function POST(req) {
-  const expected = process.env.APP_PASSCODE;
-  if (!expected || !process.env.ANTHROPIC_API_KEY) return fail('not_configured', 500);
-  const given = req.headers.get('x-passcode') || '';
-  if (!timingSafeEqual(digest(given), digest(expected))) return fail('bad_passcode', 401);
+  const denied = checkAuth(req);
+  if (denied) return denied;
 
   let body;
   try { body = await req.json(); } catch { return fail('bad_request', 400); }
