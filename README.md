@@ -44,6 +44,9 @@ Say "let's play wordle" (or "play the word game") after tapping the button.
   "give up", "how many have I won", "new game" or "stop".
 - Scoring and word checking run on the device and cost nothing. Only "hint" calls Claude
   (text only, a tiny fraction of a penny). If that fails, it names a letter instead.
+- An unfinished game is saved on the device. "stop" or closing the app keeps it, and "let's
+  play wordle" carries on where she left off. "new game" starts a fresh one, and "give up"
+  ends it.
 - Wins, games played and streak are kept on the device (`localStorage`), so they are per
   device and are lost if the browser data is cleared.
 - Words come from SCOWL lists (`lib/words.js`, via the MIT-licensed `wordlist-english`

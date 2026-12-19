@@ -55,7 +55,11 @@ export default function Page() {
       .then((r) => r.json()).then((d) => setCall(d.call || null)).catch(() => {});
   }, [pass]);
 
-  function setG(g) { gameRef.current = g; setGame(g); }
+  // An unfinished game is saved on the device, so it can be carried on after the app is closed
+  function setG(g) {
+    gameRef.current = g; setGame(g);
+    if (g) local.set('wordGame', g.over ? null : g);
+  }
 
   // Thick yellow guide lines around a page or object, worked out on the device (no AI)
   const guidesOn = !!pass && !game && !settings && guides;
@@ -260,12 +264,21 @@ export default function Page() {
     return `You have won ${t.won} of ${t.played} games. Your winning streak is ${t.streak}.`;
   }
 
-  async function startGame() {
+  async function startGame(fresh = false) {
     setPhase('thinking');
     try {
       if (!words.current) {
         const { ANSWERS, EXTRA } = await import('../lib/words');
         words.current = { answers: ANSWERS, valid: new Set([...ANSWERS, ...EXTRA]) };
+      }
+      const saved = local.get('wordGame', null);
+      if (!fresh && saved && !saved.over && /^[a-z]{5}$/.test(saved.answer) && Array.isArray(saved.guesses) && saved.guesses.length < MAX_GUESSES) {
+        remember([]);
+        setG({ hints: [], ...saved });
+        const n = saved.guesses.length;
+        return reply(n
+          ? `Welcome back. Carrying on your last game. ${summary(saved.guesses)} Guess ${n + 1} of six next. Say new game if you would rather start again.`
+          : "Welcome back. Carrying on your last game. You have not made a guess yet. Tap anywhere and say a five-letter word.");
       }
       const all = words.current.answers;
       const recent = local.get('recentWords', []);
@@ -283,7 +296,7 @@ export default function Page() {
     const g = gameRef.current;
     setG(null);
     reply(g && !g.over
-      ? `OK, game stopped. The word was ${g.answer}, ${spell(g.answer)}. Tap anywhere to use the camera again.`
+      ? "OK, I have saved your game. Say let's play wordle to carry on later. Tap anywhere to use the camera again."
       : 'OK, game closed. Tap anywhere to use the camera again.');
   }
 
@@ -312,7 +325,8 @@ export default function Page() {
     const cmd = commandOf(q);
     if (cmd === 'help') return reply('Say a five-letter word, or spell it. You can also say: what do I know, hint, undo, say it again, give up, how many have I won, new game, or stop.');
     if (cmd === 'stop') return stopGame();
-    if (cmd === 'new') return startGame();
+    if (cmd === 'new') return startGame(true);
+    if (!cmd && START.test(q)) return startGame(g.over);
     if (cmd === 'score') return reply(tallyText());
     if (cmd === 'repeat') return reply(lastSaid.current || 'Say a five-letter word.');
     if (g.over) return reply('This game is over. Say new game to play again, or stop.');
