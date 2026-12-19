@@ -19,9 +19,21 @@ The whole screen is one button. There are no other buttons.
    "how much is this?", "what is it set to?", "what colour is this?". Flyers give the event
    details first. The rules live in the `SYSTEM` prompt in `app/api/ask/route.js`.
 
+## Camera guide lines
+Thick yellow lines (outlined in black) show what the camera is aiming at. Nothing here calls
+the AI, so it costs nothing.
+- **Pages:** a light page on a darker background is found in a tiny copy of each frame
+  (`lib/guide.js`). Works best with a page on a dark table.
+- **Objects:** Google's MediaPipe object detector (EfficientDet-Lite0, Apache 2.0) runs in the
+  browser. It knows 80 everyday kinds of object (bottle, cup, book, phone, bowl...), not
+  specific products. Its runtime is copied into `public/mediapipe` at build time; the model
+  (about 5 MB) downloads from Google's storage on first use and is then cached.
+- If the model cannot load, object outlines are skipped and page outlines still work.
+- Turn them off in family settings.
+
 ## Family settings
 Press and hold the top-left corner for 3 seconds. A short tap there acts as a normal tap.
-Settings: voice speed, word game score and reset, calling status, the list of commands, and
+Settings: voice speed, camera guide lines on or off, word game score and reset, calling status, the list of commands, and
 forget passcode.
 
 ## Word game

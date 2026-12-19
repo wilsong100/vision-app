@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { START, MAX_GUESSES, score, parseGuess, commandOf, spell, describe, summary, letterHint } from '../lib/game';
 import { mainCommand } from '../lib/commands';
+import { findPage, findObject, loadObjects, smooth, draw } from '../lib/guide';
 
 const END = /[\s,.]*\banswer,? please\b[\s.!?]*$/i;
 const NO_SPEECH_MS = 8000;
@@ -32,6 +33,8 @@ export default function Page() {
   const [game, setGame] = useState(null); // { answer, guesses: [{ word, marks }], hints, over }
   const [settings, setSettings] = useState(false);
   const [speed, setSpeed] = useState('normal');
+  const [guides, setGuides] = useState(true);
+  const overlay = useRef(null);
   const turns = useRef([]); // recent questions and answers, text only
   const turnsTimer = useRef(null);
   const callTimer = useRef(null);
@@ -44,7 +47,7 @@ export default function Page() {
   const busy = useRef(false);
   const hold = useRef(null);
 
-  useEffect(() => { setPass(store.get()); setSpeed(local.get('speed', 'normal')); }, []);
+  useEffect(() => { setPass(store.get()); setSpeed(local.get('speed', 'normal')); setGuides(local.get('guides', true)); }, []);
 
   useEffect(() => {
     if (!pass) return;
@@ -53,6 +56,26 @@ export default function Page() {
   }, [pass]);
 
   function setG(g) { gameRef.current = g; setGame(g); }
+
+  // Thick yellow guide lines around a page or object, worked out on the device (no AI)
+  const guidesOn = !!pass && !game && !settings && guides;
+  useEffect(() => {
+    if (!guidesOn) { if (overlay.current) draw(overlay.current, {}, null); return; }
+    let alive = true, shape = null, misses = 0, timer;
+    loadObjects();
+    const tick = () => {
+      if (!alive) return;
+      const v = video.current, cv = overlay.current;
+      if (v && cv && document.visibilityState === 'visible') {
+        const next = findPage(v) || findObject(v, performance.now());
+        if (next) { shape = smooth(shape, next); misses = 0; } else if (++misses > 3) shape = null;
+        draw(cv, v, shape);
+      }
+      timer = setTimeout(tick, 200);
+    };
+    tick();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [guidesOn]);
 
   function remember(list) {
     turns.current = list.slice(-6);
@@ -356,7 +379,10 @@ export default function Page() {
   return (
     <>
       <button className={`screen ${phase}`} onClick={tap}>
-        <video ref={video} playsInline muted autoPlay className={game ? 'hidden' : ''} aria-hidden="true" />
+        <span className={`cam${game ? ' hidden' : ''}`} aria-hidden="true">
+          <video ref={video} playsInline muted autoPlay />
+          <canvas ref={overlay} />
+        </span>
         {game && <Board guesses={game.guesses} />}
         {camError && !game && <span className="text">Camera blocked. Allow camera access, then tap again.</span>}
         <span className="label">{label}</span>
@@ -374,6 +400,8 @@ export default function Page() {
       {settings && (
         <Settings
           speed={speed}
+          guides={guides}
+          onGuides={(g) => { setGuides(g); local.set('guides', g); }}
           call={call}
           onSpeed={(s) => { setSpeed(s); local.set('speed', s); say(`This is the ${s} voice.`, RATES[s]); }}
           onResetTally={() => { local.set('wordTally', { played: 0, won: 0, streak: 0, best: 0 }); local.set('recentWords', []); say('Word game score reset.'); }}
@@ -400,7 +428,7 @@ function Board({ guesses }) {
   );
 }
 
-function Settings({ speed, call, onSpeed, onResetTally, onForget, onClose }) {
+function Settings({ speed, guides, onGuides, call, onSpeed, onResetTally, onForget, onClose }) {
   const [confirm, setConfirm] = useState(null);
   const t = (() => { try { return JSON.parse(localStorage.getItem('wordTally')) || {}; } catch { return {}; } })();
   return (
@@ -412,6 +440,12 @@ function Settings({ speed, call, onSpeed, onResetTally, onForget, onClose }) {
         {Object.keys(RATES).map((s) => (
           <button key={s} aria-pressed={speed === s} onClick={() => onSpeed(s)}>{s[0].toUpperCase() + s.slice(1)}</button>
         ))}
+      </div>
+      <h2>Camera guide lines</h2>
+      <p>Yellow lines around a page or object. Worked out on this device, at no cost.</p>
+      <div className="choices">
+        <button aria-pressed={guides} onClick={() => onGuides(true)}>On</button>
+        <button aria-pressed={!guides} onClick={() => onGuides(false)}>Off</button>
       </div>
       <h2>Word game</h2>
       <p>Won {t.won || 0} of {t.played || 0}. Best streak {t.best || 0}.</p>
