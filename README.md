@@ -4,24 +4,32 @@ A web app for someone with low vision. Tap the big button, ask a question about 
 camera sees, and hear the answer.
 
 ## How it works
-1. A tap takes a photo and starts listening.
+The whole screen is one button. There are no other buttons.
+1. Tap anywhere. It beeps, takes a photo and listens. A tap also stops the voice.
 2. Listening ends after a 3 second pause, on "answer please", or on another tap.
-3. With no question for 8 seconds, the photo is described.
-4. The photo and question go to `/api/ask`, which calls Claude. The app stores no photos.
-5. **Follow-ups:** after an answer the main button becomes "Tap to ask more". It reuses the
-   same photo and the conversation so far, and Claude may search the web (follow-ups only).
-   **New photo** starts again. The photo is forgotten after 3 minutes.
-6. **Quick modes** are spoken phrases, not buttons: "read this letter", "what is the use-by
-   date?", "how much is this?", "what is it set to?", "what colour is this?". Flyers give the
-   event details first. The rules live in the `SYSTEM` prompt in `app/api/ask/route.js`.
-7. **Call button:** appears only if `CALL_URL` is set.
+3. The photo and question go to `/api/ask`, which calls Claude. The app stores no photos.
+4. **Follow-ups:** for 3 minutes the previous questions and answers (text only) are sent with
+   each new photo, so "tell me more about it" works. Follow-ups may search the web.
+5. **Spoken commands** (handled on the device, free): "help", "say it again", "new photo"
+   (forgets the conversation), "stop", "call Nene", "let's play wordle".
+6. **Calling:** saying "call" makes the next tap (within 20 seconds) open `CALL_URL`.
+   Phones block opening apps without a tap, so this needs the extra tap.
+7. Silence: "I did not hear anything". If the microphone is unavailable, it describes the photo.
+8. **Quick modes** are spoken phrases: "read this letter", "what is the use-by date?",
+   "how much is this?", "what is it set to?", "what colour is this?". Flyers give the event
+   details first. The rules live in the `SYSTEM` prompt in `app/api/ask/route.js`.
+
+## Family settings
+Press and hold the top-left corner for 3 seconds. A short tap there acts as a normal tap.
+Settings: voice speed, word game score and reset, calling status, the list of commands, and
+forget passcode.
 
 ## Word game
 Say "let's play wordle" (or "play the word game") after tapping the button.
 - Guess five-letter words by saying them or spelling them ("C R A N E"). Each guess is read
   back with its letters, then the result: right place, wrong place, not in the word.
-- Say "what do I know", "hint", "undo" (takes back a misheard guess), "repeat", "give up",
-  "how many have I won", "new game" or "stop".
+- Say "help", "what do I know", "hint", "undo" (takes back a misheard guess), "say it again",
+  "give up", "how many have I won", "new game" or "stop".
 - Scoring and word checking run on the device and cost nothing. Only "hint" calls Claude
   (text only, a tiny fraction of a penny). If that fails, it names a letter instead.
 - Wins, games played and streak are kept on the device (`localStorage`), so they are per

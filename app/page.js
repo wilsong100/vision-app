@@ -1,11 +1,17 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { START, MAX_GUESSES, score, parseGuess, commandOf, spell, describe, summary, letterHint } from '../lib/game';
+import { mainCommand } from '../lib/commands';
 
 const END = /[\s,.]*\banswer,? please\b[\s.!?]*$/i;
-const NO_QUESTION_MS = 8000;
+const NO_SPEECH_MS = 8000;
 const PAUSE_MS = 3000;
 const MAX_LISTEN_MS = 30000;
+const CONTEXT_MS = 180000; // follow-ups remember the conversation for 3 minutes
+const CALL_TAP_MS = 20000;
+const HOLD_MS = 3000; // press and hold the top-left corner to open family settings
+const RATES = { slower: 0.8, normal: 0.95, faster: 1.1 };
+
 const store = {
   get: () => { try { return localStorage.getItem('passcode') || ''; } catch { return ''; } },
   set: (v) => { try { localStorage.setItem('passcode', v); } catch {} },
@@ -20,24 +26,25 @@ export default function Page() {
   const [phase, setPhase] = useState('ready'); // ready | listening | thinking
   const [heard, setHeard] = useState('');
   const [answer, setAnswer] = useState('');
-  const [error, setError] = useState('');
   const [camError, setCamError] = useState(false);
-  const [hasCtx, setHasCtx] = useState(false);
   const [call, setCall] = useState(null);
-  const ctx = useRef(null); // { image, turns } for follow-up questions
-  const ctxTimer = useRef(null);
+  const [callArmed, setCallArmed] = useState(false);
+  const [game, setGame] = useState(null); // { answer, guesses: [{ word, marks }], hints, over }
+  const [settings, setSettings] = useState(false);
+  const [speed, setSpeed] = useState('normal');
+  const turns = useRef([]); // recent questions and answers, text only
+  const turnsTimer = useRef(null);
+  const callTimer = useRef(null);
+  const gameRef = useRef(null);
+  const words = useRef(null);
+  const lastSaid = useRef('');
   const video = useRef(null);
   const stop = useRef(null);
   const audio = useRef(null);
   const busy = useRef(false);
-  const [game, setGame] = useState(null); // { answer, guesses: [{ word, marks }], hints, over }
-  const gameRef = useRef(null);
-  const words = useRef(null);
-  const lastSaid = useRef('');
+  const hold = useRef(null);
 
-  function setG(g) { gameRef.current = g; setGame(g); }
-
-  useEffect(() => setPass(store.get()), []);
+  useEffect(() => { setPass(store.get()); setSpeed(local.get('speed', 'normal')); }, []);
 
   useEffect(() => {
     if (!pass) return;
@@ -45,12 +52,12 @@ export default function Page() {
       .then((r) => r.json()).then((d) => setCall(d.call || null)).catch(() => {});
   }, [pass]);
 
-  function remember(image, turns) {
-    ctx.current = { image, turns: turns.slice(-6) };
-    setHasCtx(true);
-    clearTimeout(ctxTimer.current);
-    // forget the photo after 3 minutes so the next tap starts fresh
-    ctxTimer.current = setTimeout(() => { ctx.current = null; setHasCtx(false); }, 180000);
+  function setG(g) { gameRef.current = g; setGame(g); }
+
+  function remember(list) {
+    turns.current = list.slice(-6);
+    clearTimeout(turnsTimer.current);
+    turnsTimer.current = setTimeout(() => { turns.current = []; }, CONTEXT_MS);
   }
 
   async function startCamera() {
@@ -68,7 +75,7 @@ export default function Page() {
   useEffect(() => {
     if (!pass) return;
     startCamera();
-    // iPadOS can end the camera when the app goes to the background
+    // phones and tablets can end the camera when the app goes to the background
     const wake = () => {
       const t = video.current?.srcObject?.getVideoTracks()[0];
       if (document.visibilityState !== 'visible') return;
@@ -91,18 +98,21 @@ export default function Page() {
     } catch {}
   }
 
-  function say(text) {
+  function say(text, rate) {
     try {
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'en-GB'; u.rate = 0.95;
+      u.lang = 'en-GB'; u.rate = rate ?? RATES[local.get('speed', 'normal')] ?? 0.95;
       speechSynthesis.speak(u);
     } catch {}
   }
 
-  function fail(text) {
-    setError(text); setPhase('ready'); busy.current = false; say(text);
+  function reply(text) {
+    lastSaid.current = text;
+    setAnswer(text); setPhase('ready'); busy.current = false; say(text);
   }
+
+  function quiet() { setAnswer(''); setPhase('ready'); busy.current = false; }
 
   function capture() {
     const v = video.current;
@@ -114,27 +124,21 @@ export default function Page() {
     return c.toDataURL('image/jpeg', 0.85).split(',')[1];
   }
 
-  async function send(image, question, turns, note) {
+  async function send(image, question, history, note) {
     setPhase('thinking');
     try {
       const r = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-passcode': pass },
-        body: JSON.stringify({ image, question, turns }),
-        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({ image, question, turns: history }),
+        signal: AbortSignal.timeout(45000),
       });
-      if (r.status === 401) { store.set(''); setPass(''); busy.current = false; setPhase('ready'); return; }
+      if (r.status === 401) { store.set(''); setPass(''); quiet(); return; }
       const data = await r.json();
       if (!r.ok) throw new Error(data.error);
-      const text = note ? `${note} ${data.answer}` : data.answer;
-      remember(image, [...turns, { q: question, a: data.answer }]);
-      setAnswer(text); setPhase('ready'); busy.current = false; say(text);
-    } catch { fail('Sorry, that did not work. Please try again.'); }
-  }
-
-  function reply(text) {
-    lastSaid.current = text;
-    setAnswer(text); setPhase('ready'); busy.current = false; say(text);
+      remember([...history, { q: question, a: data.answer }]);
+      reply(note ? `${note} ${data.answer}` : data.answer);
+    } catch { reply('Sorry, that did not work. Please try again.'); }
   }
 
   // Listen for one spoken phrase, then call onDone(text, micBroken)
@@ -165,30 +169,55 @@ export default function Page() {
     rec.onend = () => { if (text || broken) finish(); };
     stop.current = finish;
     setPhase('listening');
-    wait(NO_QUESTION_MS);
+    wait(NO_SPEECH_MS);
     try { rec.start(); } catch { broken = true; finish(); }
   }
 
-  function ask(mode) {
+  // The whole screen is one button
+  function tap() {
+    if (settings) return;
     if (phase === 'listening') return stop.current?.();
     if (busy.current) return;
-    // speaking inside the tap lets iPadOS speak the answer later
+    if (callArmed && call) {
+      clearTimeout(callTimer.current); setCallArmed(false);
+      window.location.href = call.url;
+      return;
+    }
+    // a tap stops any speech; speaking inside the tap also lets iPadOS speak the answer later
     say(' ');
     const inGame = !!gameRef.current;
-    const more = !inGame && mode === 'more' && !!ctx.current;
-    const image = inGame ? null : more ? ctx.current.image : capture();
-    const turns = more ? ctx.current.turns : [];
-    if (!inGame && !image) { startCamera(); return fail('The camera is not ready. Please try again.'); }
+    const image = inGame ? null : capture();
+    if (!inGame && !image) { startCamera(); return reply('The camera is not ready. Please try again.'); }
     busy.current = true;
-    setAnswer(''); setError(''); setHeard('');
+    setAnswer(''); setHeard('');
     beep(880);
     if (inGame) return listen(gameTurn);
-    const noMic = 'I could not use the microphone, so here is a description.';
     listen((q, broken) => {
+      if (!q && broken) return send(image, '', [], 'I could not use the microphone, so here is a description.');
+      if (!q) return reply('I did not hear anything. Tap anywhere and ask a question, or say help.');
       if (START.test(q)) return startGame();
-      if (more && !q) return fail(broken ? 'I could not use the microphone.' : 'I did not hear a question. Tap ask more and try again.');
-      send(image, q, turns, broken && !q ? noMic : '');
+      const c = mainCommand(q);
+      if (c?.cmd === 'repeat') return reply(lastSaid.current || 'There is nothing to repeat yet. Tap anywhere and ask a question.');
+      if (c?.cmd === 'stop') return quiet();
+      if (c?.cmd === 'help') return reply(helpText());
+      if (c?.cmd === 'call') {
+        if (!call) return reply('Calling is not set up yet.');
+        setCallArmed(true);
+        clearTimeout(callTimer.current);
+        callTimer.current = setTimeout(() => setCallArmed(false), CALL_TAP_MS);
+        return reply(`Tap anywhere to call ${call.name}.`);
+      }
+      if (c?.cmd === 'new') {
+        remember([]);
+        if (!c.rest) return reply('OK, starting fresh. Tap anywhere and ask about something new.');
+        return send(image, c.rest, []);
+      }
+      send(image, q, turns.current);
     });
+  }
+
+  function helpText() {
+    return `Point the camera at something, tap anywhere, and ask a question, like what is this, or read this letter. You can ask follow-up questions too. You can also say: say it again, new photo, ${call ? `call ${call.name}, ` : ''}or let's play wordle.`;
   }
 
   // ---- Word game: all on the device, except optional AI hints ----
@@ -221,24 +250,22 @@ export default function Page() {
       const list = pool.length ? pool : all;
       const answer = list[Math.floor(Math.random() * list.length)];
       local.set('recentWords', [...recent, answer].slice(-300));
-      ctx.current = null; setHasCtx(false);
+      remember([]);
       setG({ answer, guesses: [], hints: [], over: false });
-      reply("Let's play the word game. I'm thinking of a five-letter word, and you have six guesses. Tap the button and say a word, or spell it. You can also say hint, what do I know, undo, or stop.");
-    } catch { fail('Sorry, I could not start the game.'); }
+      reply("Let's play the word game. I'm thinking of a five-letter word, and you have six guesses. Tap anywhere and say a word, or spell it. Say help to hear what else you can say.");
+    } catch { reply('Sorry, I could not start the game.'); }
   }
 
   function stopGame() {
     const g = gameRef.current;
     setG(null);
     reply(g && !g.over
-      ? `OK, game stopped. The word was ${g.answer}, ${spell(g.answer)}. Tap and ask to use the camera again.`
-      : 'OK, game closed. Tap and ask to use the camera again.');
+      ? `OK, game stopped. The word was ${g.answer}, ${spell(g.answer)}. Tap anywhere to use the camera again.`
+      : 'OK, game closed. Tap anywhere to use the camera again.');
   }
 
   async function giveHint() {
     const g = gameRef.current;
-    if (!g || g.over) return;
-    busy.current = true;
     setPhase('thinking');
     let hint;
     try {
@@ -258,8 +285,9 @@ export default function Page() {
 
   function gameTurn(q, broken) {
     const g = gameRef.current;
-    if (!q) return reply(broken ? 'I could not use the microphone.' : 'I did not hear anything. Tap the button and try again.');
+    if (!q) return reply(broken ? 'I could not use the microphone.' : 'I did not hear anything. Tap anywhere and try again.');
     const cmd = commandOf(q);
+    if (cmd === 'help') return reply('Say a five-letter word, or spell it. You can also say: what do I know, hint, undo, say it again, give up, how many have I won, new game, or stop.');
     if (cmd === 'stop') return stopGame();
     if (cmd === 'new') return startGame();
     if (cmd === 'score') return reply(tallyText());
@@ -275,7 +303,7 @@ export default function Page() {
       const last = g.guesses[g.guesses.length - 1];
       if (!last) return reply('There is nothing to take back.');
       setG({ ...g, guesses: g.guesses.slice(0, -1) });
-      return reply(`OK, I have taken back ${last.word}. Tap and say your guess again.`);
+      return reply(`OK, I have taken back ${last.word}. Tap anywhere and say your guess again.`);
     }
 
     const word = parseGuess(q);
@@ -299,52 +327,106 @@ export default function Page() {
     reply(`${head} ${describe(word, marks)} ${n === MAX_GUESSES - 1 ? 'You have one guess left.' : `Guess ${n + 1} of six next.`}`);
   }
 
+  // ---- Hidden family settings: press and hold the top-left corner for 3 seconds ----
+
+  function holdStart() {
+    clearTimeout(hold.current?.timer);
+    hold.current = { opened: false, timer: setTimeout(() => {
+      hold.current.opened = true;
+      stop.current?.(); try { speechSynthesis.cancel(); } catch {}
+      setSettings(true);
+    }, HOLD_MS) };
+  }
+  function holdEnd() {
+    clearTimeout(hold.current?.timer);
+    const opened = hold.current?.opened;
+    hold.current = null;
+    return opened;
+  }
+
   if (pass === null) return null;
   if (!pass) return <Setup onDone={(p) => { store.set(p); setPass(p); }} />;
 
   const label = phase === 'listening' ? 'Listening… tap when done'
     : phase === 'thinking' ? (game ? 'Thinking…' : 'Looking…')
-    : game ? (game.over ? 'Tap: say new game or stop' : 'Tap to guess')
-    : hasCtx ? 'Tap to ask more' : 'Tap and ask';
-  const ready = phase === 'ready';
+    : callArmed && call ? `Tap to call ${call.name}`
+    : game ? (game.over ? 'Tap: say new game or stop' : 'Tap anywhere to guess')
+    : 'Tap anywhere and ask';
+
   return (
-    <main>
-      <video ref={video} playsInline muted autoPlay className={game ? 'hidden' : ''} />
-      {game && <Board guesses={game.guesses} />}
-      <button className={`ask ${phase}`} onClick={() => ask(hasCtx ? 'more' : 'new')}>
+    <>
+      <button className={`screen ${phase}`} onClick={tap}>
+        <video ref={video} playsInline muted autoPlay className={game ? 'hidden' : ''} aria-hidden="true" />
+        {game && <Board guesses={game.guesses} />}
         <span className="label">{label}</span>
-        <span className="text" aria-live="polite">{phase === 'ready' ? error || answer : heard}</span>
-        {camError && <span className="text">Camera blocked. Allow camera access, then tap again.</span>}
+        <span className="text" aria-live="polite">{phase === 'ready' ? answer : heard}</span>
+        {camError && !game && <span className="text">Camera blocked. Allow camera access, then tap again.</span>}
       </button>
-      {ready && game && (
-        <div className="row">
-          {answer && <button className="second" onClick={() => say(answer)}>Say it again</button>}
-          {!game.over && <button className="second" onClick={giveHint}>Hint</button>}
-          <button className="second" onClick={stopGame}>End game</button>
-        </div>
+      <div
+        className="corner"
+        aria-hidden="true"
+        onPointerDown={holdStart}
+        onPointerUp={() => { if (!holdEnd()) tap(); }}
+        onPointerLeave={holdEnd}
+        onPointerCancel={holdEnd}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+      {settings && (
+        <Settings
+          speed={speed}
+          call={call}
+          onSpeed={(s) => { setSpeed(s); local.set('speed', s); say(`This is the ${s} voice.`, RATES[s]); }}
+          onResetTally={() => { local.set('wordTally', { played: 0, won: 0, streak: 0, best: 0 }); local.set('recentWords', []); say('Word game score reset.'); }}
+          onForget={() => { store.set(''); setSettings(false); setPass(''); }}
+          onClose={() => setSettings(false)}
+        />
       )}
-      {ready && !game && (hasCtx || answer || call) && (
-        <div className="row">
-          {hasCtx && <button className="second" onClick={() => ask('new')}>New photo</button>}
-          {answer && <button className="second" onClick={() => say(answer)}>Say it again</button>}
-          {call && <a className="second call" href={call.url}>Call {call.name}</a>}
-        </div>
-      )}
-    </main>
+    </>
   );
 }
 
 function Board({ guesses }) {
   const rows = Array.from({ length: MAX_GUESSES }, (_, r) => guesses[r]);
   return (
-    <div className="board">
+    <span className="board">
       {rows.map((g, r) => (
-        <div className="brow" key={r}>
+        <span className="brow" key={r}>
           {Array.from({ length: 5 }, (_, i) => (
             <span key={i} className={`tile ${g ? g.marks[i] : ''}`}>{g ? g.word[i].toUpperCase() : ''}</span>
           ))}
-        </div>
+        </span>
       ))}
+    </span>
+  );
+}
+
+function Settings({ speed, call, onSpeed, onResetTally, onForget, onClose }) {
+  const [confirm, setConfirm] = useState(null);
+  const t = (() => { try { return JSON.parse(localStorage.getItem('wordTally')) || {}; } catch { return {}; } })();
+  return (
+    <div className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <h1 id="settings-title">Family settings</h1>
+      <p>Opened by holding the top-left corner for 3 seconds.</p>
+      <h2>Voice speed</h2>
+      <div className="choices">
+        {Object.keys(RATES).map((s) => (
+          <button key={s} aria-pressed={speed === s} onClick={() => onSpeed(s)}>{s[0].toUpperCase() + s.slice(1)}</button>
+        ))}
+      </div>
+      <h2>Word game</h2>
+      <p>Won {t.won || 0} of {t.played || 0}. Best streak {t.best || 0}.</p>
+      {confirm === 'tally'
+        ? <div className="choices"><button onClick={() => { onResetTally(); setConfirm(null); }}>Yes, reset score</button><button onClick={() => setConfirm(null)}>Cancel</button></div>
+        : <button onClick={() => setConfirm('tally')}>Reset game score</button>}
+      <h2>Calling</h2>
+      <p>{call ? `Saying "call" then tapping calls ${call.name}. Change it with CALL_URL and CALL_NAME in Vercel.` : 'Not set up. Add CALL_URL and CALL_NAME in Vercel.'}</p>
+      <h2>Spoken commands</h2>
+      <p>help, say it again, new photo, call, stop, let&apos;s play wordle. In the game: hint, what do I know, undo, give up, how many have I won, new game, stop.</p>
+      <h2>This device</h2>
+      {confirm === 'forget'
+        ? <div className="choices"><button onClick={onForget}>Yes, forget passcode</button><button onClick={() => setConfirm(null)}>Cancel</button></div>
+        : <button onClick={() => setConfirm('forget')}>Forget passcode</button>}
+      <button className="close" onClick={onClose}>Close settings</button>
     </div>
   );
 }

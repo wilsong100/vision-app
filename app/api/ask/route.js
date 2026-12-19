@@ -19,7 +19,9 @@ Understand requests like these:
 - "what colour": name the colour.
 - An event flyer: give the event name, date, time and place, then say she can ask for more.
 
-When she asks for more about something, use what the photo shows and, if it helps, search the web. Say clearly which details came from the photo and which from the web. Keep it short and spoken.`;
+When she asks for more about something, use what the photo shows and, if it helps, search the web. Say clearly which details came from the photo and which from the web. Keep it short and spoken.
+
+Earlier questions and your answers may come first, as text. The photo is new each time and goes with the latest question. If the latest question refers back ("tell me more about it", "when is it?") and the new photo no longer shows that thing, answer from the earlier conversation. If she is clearly asking about something new, answer about the new photo.`;
 
 const fail = (error, status) => Response.json({ error }, { status });
 const SAFE_LINK = /^(https:|tel:|facetime:|facetime-audio:|whatsapp:)/i;
@@ -30,19 +32,15 @@ function callConfig() {
   return { url, name: (process.env.CALL_NAME || 'family').slice(0, 30) };
 }
 
+// Earlier turns are text only. The photo is always the new one, taken with the latest question.
 function buildMessages(image, turns, question) {
   const msgs = [];
-  const all = [...turns, { q: question, a: null }];
-  all.forEach((t, i) => {
-    const text = t.q.trim().slice(0, 500) || (i === 0 ? 'Briefly describe what is in this picture.' : 'Tell me more.');
-    msgs.push({
-      role: 'user',
-      content: i === 0
-        ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } }, { type: 'text', text }]
-        : text,
-    });
-    if (t.a !== null) msgs.push({ role: 'assistant', content: String(t.a).slice(0, 2000) });
-  });
+  for (const t of turns) {
+    msgs.push({ role: 'user', content: t.q.trim().slice(0, 500) || 'Describe what is in this picture.' });
+    msgs.push({ role: 'assistant', content: String(t.a).slice(0, 2000) });
+  }
+  const text = question.trim().slice(0, 500) || (turns.length ? 'Tell me more.' : 'Briefly describe what is in this picture.');
+  msgs.push({ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } }, { type: 'text', text }] });
   return msgs;
 }
 
