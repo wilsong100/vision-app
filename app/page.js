@@ -358,9 +358,9 @@ export default function Page() {
       <button className={`screen ${phase}`} onClick={tap}>
         <video ref={video} playsInline muted autoPlay className={game ? 'hidden' : ''} aria-hidden="true" />
         {game && <Board guesses={game.guesses} />}
-        <span className="label">{label}</span>
-        <span className="text" aria-live="polite">{phase === 'ready' ? answer : heard}</span>
         {camError && !game && <span className="text">Camera blocked. Allow camera access, then tap again.</span>}
+        <span className="label">{label}</span>
+        <span className="sr-only" aria-live="polite">{phase === 'ready' ? answer : heard}</span>
       </button>
       <div
         className="corner"
